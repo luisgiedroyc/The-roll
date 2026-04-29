@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, minimum-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>The Roll</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  :root {
+    --bg:         #f3f1ec;
+    --ink:        #1a1917;
+    --line:       rgba(26,25,23,0.13);
+    --line-s:     rgba(26,25,23,0.20);
+    --dim:        rgba(26,25,23,0.26);
+    --spin-c:     rgba(26,25,23,0.30);
+    --btn-border: rgba(26,25,23,0.32);
+    --btn-active: rgba(26,25,23,0.07);
+    --cell: 44px;
+  }
+  * { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html, body { height:100%; height:-webkit-fill-available; background:var(--bg); font-family:'Courier New',Courier,monospace; color:var(--ink); overflow:hidden; }
+  body { display:flex; flex-direction:column; align-items:center; justify-content:center; position:relative; }
+  #bg-canvas { position:fixed; inset:0; pointer-events:none; z-index:0; }
+  #panel { position:relative; z-index:1; display:flex; flex-direction:column; align-items:flex-start; }
+  #eyebrow { font-size:9px; letter-spacing:0.22em; font-style:italic; color:var(--dim); margin-bottom:18px; padding-left:1px; }
+  #grid { display:flex; flex-direction:column; }
+  .g-row { display:flex; }
+  .cell { display:flex; align-items:center; justify-content:center; position:relative; flex-shrink:0; }
+  .ch { font-size:19px; line-height:1; color:transparent; user-select:none; position:relative; z-index:1; transition:color 0.06s; }
+  .cell.s-spin .ch  { color:var(--spin-c); }
+  .cell.s-land .ch  { color:var(--ink); animation:fall .15s ease forwards; }
+  .cell.s-empty .ch { color:transparent; }
+  @keyframes fall { from{opacity:0;transform:translateY(-4px)} to{opacity:1;transform:translateY(0)} }
+  .cursor { position:absolute; bottom:9px; left:50%; transform:translateX(-50%); width:11px; height:1px; background:var(--spin-c); animation:blink .5s steps(1) infinite; }
+  @keyframes blink { 0%,100%{opacity:1} 50%{opacity:0} }
+  #foot { display:flex; flex-direction:column; align-items:stretch; margin-top:18px; }
+  #btn { font-family:'Courier New',Courier,monospace; font-size:13px; letter-spacing:0.16em; color:var(--ink); background:none; border:1px solid var(--btn-border); cursor:pointer; outline:none; padding:15px 0; width:100%; transition:background .12s; border-radius:0; }
+  #btn:active   { background:var(--btn-active); }
+  #btn:disabled { color:var(--dim); border-color:var(--line-s); }
+  #meta { font-size:10px; font-style:italic; color:var(--dim); letter-spacing:.05em; text-align:right; margin-top:8px; min-height:14px; opacity:0; transition:opacity .5s; }
+  #meta.on { opacity:1; }
+</style>
+</head>
+<body>
+<canvas id="bg-canvas"></canvas>
+<div id="panel">
+  <div id="eyebrow">the roll</div>
+  <div id="grid"></div>
+  <div id="foot">
+    <button id="btn" onclick="run()">→ запустить</button>
+    <div id="meta"></div>
+  </div>
+</div>
+<script>
+const tg = window.Telegram?.WebApp;
+if (tg) { tg.ready(); tg.expand(); }
+
+function applyTheme() {
+  if (!tg) return;
+  const p = tg.themeParams || {};
+  const dark = tg.colorScheme === 'dark';
+  if (dark) {
+    const s = document.documentElement.style;
+    s.setProperty('--bg',         p.bg_color    || '#181714');
+    s.setProperty('--ink',        p.text_color  || '#f0ede6');
+    s.setProperty('--line',       'rgba(240,237,230,0.11)');
+    s.setProperty('--line-s',     'rgba(240,237,230,0.18)');
+    s.setProperty('--dim',        'rgba(240,237,230,0.28)');
+    s.setProperty('--spin-c',     'rgba(240,237,230,0.32)');
+    s.setProperty('--btn-border', 'rgba(240,237,230,0.28)');
+    s.setProperty('--btn-active', 'rgba(240,237,230,0.07)');
+  } else {
+    if (p.bg_color)   document.documentElement.style.setProperty('--bg',  p.bg_color);
+    if (p.text_color) document.documentElement.style.setProperty('--ink', p.text_color);
+  }
+  document.body.style.background = getComputedStyle(document.documentElement).getPropertyValue('--bg').trim();
+}
+
+const CELL = 44, ROWS = 5;
+let COLS = 8, cells = [];
+
+function drawCanvas() {
+  const cv = document.getElementById('bg-canvas');
+  const W = window.innerWidth, H = window.innerHeight;
+  cv.width = W; cv.height = H;
+  const ctx = cv.getContext('2d');
+  ctx.clearRect(0,0,W,H);
+  ctx.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue('--line').trim();
+  ctx.lineWidth = 1;
+  for (let x=0.5; x<=W; x+=CELL){ ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,H); ctx.stroke(); }
+  for (let y=0.5; y<=H; y+=CELL){ ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(W,y); ctx.stroke(); }
+}
+
+function buildGrid() {
+  COLS = Math.max(6, Math.min(12, (window.innerWidth - 32) / CELL | 0));
+  const W = COLS * CELL;
+  const g = document.getElementById('grid');
+  g.innerHTML = ''; cells = [];
+  for (let r=0; r<ROWS; r++) {
+    const row = document.createElement('div');
+    row.className = 'g-row'; row.style.width = W+'px';
+    const rArr = [];
+    for (let c=0; c<COLS; c++) {
+      const d = document.createElement('div');
+      d.className = 'cell s-empty';
+      d.style.cssText = `width:${CELL}px;height:${CELL}px;`;
+      const s = document.createElement('span'); s.className='ch';
+      d.appendChild(s); row.appendChild(d);
+      rArr.push({el:d, sp:s});
+    }
+    g.appendChild(row); cells.push(rArr);
+  }
+  document.getElementById('foot').style.width = W+'px';
+}
+
+const ABC   = 'АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ0123456789';
+const WORDS = ['ДА','НЕТ','УЖЕ','ЕЩЁ','ВОТ','ТАМ','ТУТ','ГДЕ','КАК','ВСЁ','РАЗ','ТИХО','ПУСТО','ТЕМНО','РЯДОМ','ДАЛЕКО','ВНУТРИ','СКОРО','ВСЕГДА','НИКАК','СИГНАЛ','ПОМЕХИ','ТИШИНА','МОЛЧИТ','СЛЫШНО','ЗДЕСЬ','НИТЬЮ','ТЕНЯМ','КОГДА','ИНОГДА','ПЕПЕЛ','ТЕНЬ','НИТЬ','ПЫЛЬ','СЛЕД','ВОЛНА','ЗВУК','СВЕТ','МРАК','ПОРА','СТОЙ','ИДИ','ЖДИ','ЭТО','НЕ','ТАК','ХАОС','ПОРОГ','СДВИГ','ПАУЗА','РАЗРЫВ','ОТКЛИК','ИМПУЛЬС','СЕЙЧАС','ПОТОМ','РАНЬШЕ','СНОВА','ОПЯТЬ','ЗАЧЕМ','ПОЧЕМУ','НИЧЕГО','НЕКТО','НИГДЕ','ВЕЗДЕ'];
+const NOISE = ['ЖХВ','АОЩ','ТЦЮ','ФКН','РМШ','ЫЩЭ','ЮЯА','БВГД','НМЛК','ТАТАТА','НАНАНА','ЛРЛРЛР','АЗ7К','Т4ЕН','·','——','—·—','···','НННН','ТТТТ','ОООО','Т','О','А','И','0','3','7','404'];
+
+const rndC = () => ABC[Math.random()*ABC.length|0];
+const pick = a  => a[Math.random()*a.length|0];
+
+function buildSignal() {
+  const r = Math.random();
+  if (r<.10) return [pick(NOISE)];
+  if (r<.28) return [pick(WORDS)];
+  if (r<.55) return [pick(WORDS), pick(WORDS)];
+  if (r<.78) return [pick(WORDS), pick(WORDS), pick(WORDS)];
+  return       [pick(WORDS), pick(WORDS), pick(WORDS), pick(WORDS)];
+}
+
+let running=false, spinIv=null;
+const timers=[];
+function clearAll(){ clearInterval(spinIv); timers.forEach(clearTimeout); timers.length=0; }
+
+function setCell(r,c,state,char){
+  if(!cells[r]||!cells[r][c]) return;
+  const cell=cells[r][c];
+  cell.el.className='cell s-'+state;
+  const cur=cell.el.querySelector('.cursor');
+  if(state==='spin'){
+    cell.sp.textContent=rndC();
+    if(!cur){const k=document.createElement('div');k.className='cursor';cell.el.appendChild(k);}
+  } else {
+    if(cur) cur.remove();
+    cell.sp.textContent=(state==='land'&&char!==' ')?(char||''):'';
+  }
+}
+
+function run(){
+  if(running) return;
+  running=true;
+  document.getElementById('btn').disabled=true;
+  document.getElementById('meta').classList.remove('on');
+  clearAll();
+  tg?.HapticFeedback?.impactOccurred('light');
+
+  for(let r=0;r<ROWS;r++) for(let c=0;c<COLS;c++) setCell(r,c,'empty','');
+
+  const parts=buildSignal(), joined=parts.join(' '), chars=[...joined];
+  const len=Math.min(chars.length, ROWS*COLS);
+  const lineLen=Math.min(len,COLS);
+  const startCol=Math.floor(Math.random()*Math.max(1,COLS-lineLen+1));
+  const startRow=Math.floor(Math.random()*(Math.max(0,ROWS-Math.ceil(len/COLS))+1));
+
+  const pos=[];
+  let row=startRow, col=startCol;
+  for(let i=0;i<len;i++){
+    pos.push([row,col]); col++;
+    if(col>=COLS){col=0;row++;} if(row>=ROWS) break;
+  }
+
+  pos.forEach(([r,c])=>setCell(r,c,'spin',''));
+  spinIv=setInterval(()=>{
+    pos.forEach(([r,c])=>{ if(cells[r]?.[c]?.el.classList.contains('s-spin')) cells[r][c].sp.textContent=rndC(); });
+  },58);
+
+  pos.forEach(([r,c],i)=>{
+    timers.push(setTimeout(()=>setCell(r,c,'land',chars[i]), 340+i*125+(Math.random()*55|0)));
+  });
+  timers.push(setTimeout(()=>{
+    clearInterval(spinIv);
+    const m=document.getElementById('meta');
+    m.textContent=joined; m.classList.add('on');
+    tg?.HapticFeedback?.notificationOccurred('success');
+    running=false;
+    document.getElementById('btn').disabled=false;
+  }, 340+(pos.length-1)*125+360));
+}
+
+document.addEventListener('keydown',e=>{ if(e.code==='Space'||e.code==='Enter'){e.preventDefault();run();} });
+window.addEventListener('resize',()=>{ drawCanvas(); buildGrid(); });
+
+applyTheme(); buildGrid(); drawCanvas();
+</script>
+</body>
+</html>
